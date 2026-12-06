@@ -122,7 +122,7 @@ RB.ARGS = {
     setExpression: "_retried all comp enabled expression layer layerType layers match path selected",
     setGradient: "_retried comp end highlightAngle highlightLength layer opacity path start type",
     setItem: "_retried comment item label name",
-    setKeyInterpolation: "_retried all comp ease easeIn easeOut indexes interp label layer layerType layers match path paths range roving selected selectedKeys spatial times",
+    setKeyInterpolation: "_retried all arc comp ease easeIn easeOut inTangent indexes interp label layer layerType layers match outTangent path paths range roving selected selectedKeys spatial times",
     setMarker: "_retried all chapter comment comp duration index label layer match newTime shift time url",
     setMask: "* _retried comp layer mask newName",
     setParent: "_retried all comp keepTransform layer layerType layers match parent selected",

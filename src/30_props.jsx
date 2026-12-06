@@ -58,12 +58,13 @@ def("setProperties", { w: 1 }, "Many values at once. args: comp, items:[{layer, 
     return { count: r.length, set: r };
 });
 
-def("addKeyframes", { w: 1 }, "Add keys. args: comp, layer(s), path, keys:[{t, v, interp, ease:'easy'|'easyIn'|'easyOut'|influence|[speed,influence], easeIn, easeOut, spatial:'linear'|'auto'|'continuous', roving}], [relativeTo] 'in'|'out' (t relative to layer in/out point), [clear] remove existing keys first", function (a) {
+def("addKeyframes", { w: 1 }, "Add keys. args: comp, layer(s), path, keys:[{t, v, interp, ease:'easy'|'easyIn'|'easyOut'|influence|[speed,influence], easeIn, easeOut, spatial:'linear'|'auto'|'continuous', inTangent, outTangent, arc, roving}] - inTangent/outTangent: motion-path handles [x,y] px relative to the key; arc: curve the path to the NEXT key with handles only (fraction of the distance, + = bulge to the right of travel on screen, - = left, 0.5 ~ half circle), [relativeTo] 'in'|'out' (t relative to layer in/out point), [clear] remove existing keys first", function (a) {
     var c = getComp(a.comp), ls = getLayers(c, a), r = [];
     if (!a.keys || !a.keys.length) fail("keys are required");
     for (var i = 0; i < ls.length; i++) {
         var l = ls[i], p = resolveProp(l, a.path);
         if (!p.canVaryOverTime) fail("Property cannot be keyframed: " + propPath(p));
+        var arcs = [];
         withUnlocked(l, function () {
             if (a.clear) for (var q = p.numKeys; q >= 1; q--) p.removeKey(q);
             for (var j = 0; j < a.keys.length; j++) {
@@ -72,8 +73,10 @@ def("addKeyframes", { w: 1 }, "Add keys. args: comp, layer(s), path, keys:[{t, v
                 else if (a.relativeTo === "out") t += l.outPoint;
                 if (ks.v !== undefined) p.setValueAtTime(t, valIn(p, ks.v, t));
                 else p.addKey(t);
-                applyKeySpec(p, p.nearestKeyIndex(t), ks);
+                applyKeySpec(p, p.nearestKeyIndex(t), ks, true);   // arcs below: the next key may not exist yet
+                if (ks.arc !== undefined) arcs.push([t, ks.arc]);
             }
+            for (var m = 0; m < arcs.length; m++) applyArc(p, p.nearestKeyIndex(arcs[m][0]), arcs[m][1]);
         });
         r.push({ layer: lref(l), path: propPath(p), numKeys: p.numKeys });
     }
@@ -179,7 +182,7 @@ def("moveKeyframes", { w: 1 }, "Move keys in time. args: comp, layer(s), [path|p
     return { moved: n };
 });
 
-def("setKeyInterpolation", { w: 1 }, "Interpolation / easing on existing keys. args: comp, layer(s), [path|paths], key filter ([times]|[range]|[indexes]|[selectedKeys]|all), interp, ease, easeIn, easeOut, spatial, roving", function (a) {
+def("setKeyInterpolation", { w: 1 }, "Interpolation / easing on existing keys. args: comp, layer(s), [path|paths], key filter ([times]|[range]|[indexes]|[selectedKeys]|all), interp, ease, easeIn, easeOut, spatial, inTangent, outTangent, arc (path from each selected key to the next), roving", function (a) {
     var c = getComp(a.comp), ls = getLayers(c, a), n = 0;
     for (var i = 0; i < ls.length; i++) {
         var ps = keyedProps(ls[i], a);

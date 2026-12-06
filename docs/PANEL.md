@@ -6,7 +6,7 @@
 
 ```
 ┌─────────────────────────────────────┐
-│ BridgeLine v1.0.7                   │  version
+│ BridgeLine v1.0.8                   │  version
 │ Listening  |  read-only             │  status line
 │ BridgeLine v1.0.6 is available: ... │  update notice (only when there is one)
 │ [x] Listen   [ ] Allow changes      │
@@ -41,15 +41,19 @@ the exchange folder that the panel reads. After you update and reopen the panel,
 
 ## Listen
 
-Turns the connection on and off. While it is on, the panel checks every 300 ms for a new command from the agent.
+Turns the connection on and off. While it is on, the panel checks for a new command from the agent: every 1.5 s while idle, every 300 ms for 30 s after each command (fewer script runs keep After Effects' hidden "modal dialog" bug away).
 The setting is remembered between launches.
 
 Turn it off when you want to be sure the agent does nothing in After Effects, for example while you work on another project.
 The agent then gets a "not picked up" error and tells you.
 
-If the panel stops answering although Listen is on and no dialog is open (seen on Windows after File > Project Settings),
-untick and tick **Listen**: that restarts the checking. The panel also restarts it by itself when you click it or move
-the mouse over it, and writes "Polling restarted" in its log.
+If the panel stops answering although Listen is on, After Effects is usually stuck in a hidden "dialog is open" state
+(an After Effects bug, seen on Windows after File > Project Settings): it runs no script at all, other scripts too.
+The agent then wakes After Effects up by itself: AE shows "Cannot run a script while a modal dialog is waiting for
+response" - click **OK** and ask the agent to try again (the second try brings the panel back). If no message appears,
+reopen the panel (Window > BridgeLine.jsx).
+The panel also restarts its checking by itself when you click it or move the mouse over it, and writes
+"Polling restarted" in its log.
 
 ## Allow changes
 

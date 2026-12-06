@@ -98,7 +98,7 @@ def explain_silence():
             if st.get("busy"):
                 parts.append("%s: busy with '%s' for %d s (long command, or a dialog is open)" % (who, st["busy"].get("command"), time.time() - st.get("busySince", 0) / 1000.0))
             else:
-                parts.append("%s: silent for %d s (After Effects closed, frozen, or a modal dialog is open; if no dialog is open, untick and tick Listen in the panel or reopen it)" % (who, st["age"]))
+                parts.append("%s: silent for %d s (After Effects closed, frozen, or a modal dialog is open - also an invisible one after Project Settings; if none is open, reopen the panel)" % (who, st["age"]))
         elif not st.get("listen"):
             parts.append("%s: Listen is off" % who)
         else:
@@ -106,7 +106,151 @@ def explain_silence():
     return "Panels: " + "; ".join(parts) + "."
 
 
-def send(command, args, timeout=120, project=None):
+# ---------------------------------------------------------------- nudge: wake up a stuck After Effects
+# After some dialogs (File > Project Settings on Windows, AE 26.5) After Effects stays in a "modal dialog is waiting"
+# state with no dialog on screen: it runs no script at all (the panel's polling, its buttons, other scripts) until a
+# script is started by hand - that one fails with "Cannot run a script while a modal dialog is waiting for response",
+# and after OK everything runs again. The client does that start from outside: a no-op script that, when it runs,
+# also re-arms the panel's polling (panel 1.0.8+).
+NUDGE_JS = "if (typeof __bridgeLineNudge == 'function') __bridgeLineNudge();"
+NUDGE_WAIT = 30      # s to wait for a heartbeat after the nudge: the user sees AE's error message and clicks OK
+LOG = None           # optional function(line) - the MCP server logs every nudge to mcp_log.txt
+
+
+def _major_minor(v):
+    m = re.match(r"\s*(\d+)\.(\d+)", str(v or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def running_aes():
+    """Running After Effects applications: [{"version": "26.5.0", "path": .app (macOS) or AfterFX.exe (Windows)}]."""
+    out = []
+    try:
+        if sys.platform == "darwin":
+            import plistlib
+            ps = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, timeout=5).stdout
+            for line in ps.splitlines():
+                m = re.match(r"^(/.*?\.app)/Contents/MacOS/After Effects( \(Beta\))?$", line.strip())
+                if m and not any(a["path"] == m.group(1) for a in out):
+                    ver = None
+                    try:
+                        with open(os.path.join(m.group(1), "Contents", "Info.plist"), "rb") as f:
+                            ver = plistlib.load(f).get("CFBundleShortVersionString")
+                    except Exception:
+                        pass
+                    out.append({"version": ver, "path": m.group(1)})
+        elif os.name == "nt":
+            ps = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                 "Get-Process AfterFX -ErrorAction SilentlyContinue | ForEach-Object { $_.Path + '|' + (Get-Item $_.Path).VersionInfo.ProductVersion }"],
+                                capture_output=True, text=True, timeout=15).stdout
+            for line in ps.splitlines():
+                if "|" in line:
+                    path, ver = line.strip().split("|", 1)
+                    if path and not any(a["path"] == path for a in out):
+                        out.append({"version": ver, "path": path})
+    except Exception:
+        pass
+    return out
+
+
+def nudge(ae_versions=None):
+    """Start the no-op script in the running After Effects whose version matches one of ae_versions (all if None).
+    Returns notes for the user/agent (empty when nothing is running)."""
+    notes = []
+    aes = running_aes()
+    want = [_major_minor(v) for v in (ae_versions or [])]
+    # only the After Effects of the silent panel (a version we cannot read counts as a match); never another one
+    targets = [a for a in aes if not want or _major_minor(a["version"]) is None or _major_minor(a["version"]) in want]
+    for a in targets:
+        if sys.platform == "darwin":
+            cmd = ["osascript", "-e", 'tell application "%s" to DoScript "%s"' % (a["path"], NUDGE_JS)]
+        else:
+            cmd = [a["path"], "-s", NUDGE_JS]
+        try:
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                _, err = p.communicate(timeout=4)
+                if p.returncode and "-1743" in (err or ""):
+                    notes.append("macOS did not let this app control After Effects: allow it in System Settings > "
+                                 "Privacy & Security > Automation")
+            except subprocess.TimeoutExpired:
+                p.kill()   # AE may hold the call while it shows its error message
+        except OSError as e:
+            notes.append("could not start a script in %s (%s)" % (a["path"], e))
+    return targets, notes
+
+
+def _log(line):
+    try:
+        if LOG:
+            LOG(line)
+    except Exception:
+        pass
+
+
+def silent_panels(project):
+    """Panels that should answer but have been silent > 15 s and are not running a command: the ones with this project
+    open, or - when none has it - all panels if none of them is alive. [] when something is alive or busy."""
+    sts = panel_statuses(max_age=7 * 24 * 3600)
+    mine = [st for st in sts if project and st.get("project") and _same_path(st["project"], project)]
+    group = mine or sts
+    if group and all(st["age"] > 15 and not st.get("busy") for st in group):
+        return group
+    return []
+
+
+STUCK_HELP = ("After Effects seems stuck in a hidden 'modal dialog' state (an After Effects bug, e.g. after File > Project "
+              "Settings on Windows). BridgeLine started an empty script in it and waited %d s for the panel. Ask the user to "
+              "click OK in After Effects' message 'Cannot run a script while a modal dialog is waiting for response' (if no "
+              "message is visible and no dialog is open, reopen the panel: Window > BridgeLine.jsx), then send again.")
+
+
+def revive(sts, wait=None):
+    """Nudge the After Effects of these silent panels, then check every 0.5 s for a fresh heartbeat (the user clicks
+    OK on AE's error message meanwhile). -> (alive, message for the agent when not alive)"""
+    wait = NUDGE_WAIT if wait is None else wait
+    if os.environ.get("BRIDGELINE_NO_NUDGE"):
+        return False, ""
+    keys = set(st.get("ae") for st in sts)
+    t0 = time.time()
+    targets, notes = nudge([k for k in keys if k] or None)
+    if not targets:
+        _log("nudge: no running After Effects for %s" % ", ".join(sorted(k for k in keys if k)))
+        return False, ""
+    where = ", ".join("%s (%s)" % (a.get("version"), a["path"]) for a in targets)
+    while time.time() - t0 < wait:
+        if any(st.get("ae") in keys and st["age"] <= 3 for st in panel_statuses(max_age=3)):
+            _log("nudge: %s - panel alive again after %.1f s" % (where, time.time() - t0))
+            return True, ""
+        time.sleep(0.5)
+    _log("nudge: %s - panel still silent after %d s %s" % (where, wait, " ".join(notes)))
+    return False, ((STUCK_HELP % wait) + " " + " ".join(notes)).strip()
+
+
+RECOVERED = ("After Effects was stuck in a hidden 'modal dialog' state (an After Effects bug, e.g. after File > Project "
+             "Settings); BridgeLine woke it up and the command ran normally.")
+
+
+def send(command, args, timeout=120, project=None, _nudged=False):
+    project = project or os.environ.get("AEB_PROJECT")
+    res, code = _send(command, args, timeout, project, _nudged)
+    if code == "revive":
+        # nothing was sent: wake After Effects up, then send once more within the time that is left
+        t0 = time.time()
+        alive, why = revive(res)
+        if not alive:
+            return {"ok": False, "retry_safe": True, "error": "the BridgeLine panel has been silent for %d s and is not "
+                    "running a command. Nothing was run. %s" % (min(st["age"] for st in res), why or
+                    "A dialog may be open in After Effects (close it), or AE is closed or frozen. If no dialog is open, "
+                    "reopen the panel (Window > BridgeLine.jsx), then send again.")}, 2
+        res, code = _send(command, args, max(timeout - (time.time() - t0), 10), project, True)
+        if isinstance(res, dict):
+            res["recovered"] = RECOVERED
+    return res, code
+
+
+def _send(command, args, timeout, project, nudged):
+    """One attempt. Returns (silent panels, "revive") when the command should wait for a nudge first."""
     os.makedirs(ROOT, exist_ok=True)
     cid = uuid.uuid4().hex[:12]
     if os.path.exists(CMD):
@@ -117,7 +261,6 @@ def send(command, args, timeout=120, project=None):
             os.remove(CMD)
         except OSError:
             pass
-    project = project or os.environ.get("AEB_PROJECT")
     if project:
         # fast answer when fresh heartbeats show that no listening panel has this project open
         recent = panel_statuses(max_age=3600)   # a busy panel does not refresh its heartbeat (ExtendScript is single-threaded)
@@ -125,11 +268,13 @@ def send(command, args, timeout=120, project=None):
         if fresh and not any(st.get("project") and _same_path(st["project"], project) for st in recent) and not any(st.get("busy") for st in recent):
             opened = ", ".join("AE %s: %s" % (st.get("ae"), st.get("project") or "unsaved project") for st in fresh)
             return {"ok": False, "retry_safe": True, "error": "no listening After Effects has '%s' open (%s). Nothing was sent. Open the project, or pass the path of the open one." % (project, opened)}, 2
-        # every panel with this project open has been silent for a while and is not running a command: the command would
-        # only wait out the pickup window (and maybe an MCP client's tool timeout). Answer now.
+        # every panel with this project open has been silent for a while and is not running a command: the command
+        # would only wait out the pickup window. Wake AE up first (or answer at once when that is off / already done).
         mine = [st for st in recent if st.get("project") and _same_path(st["project"], project)]
         if mine and not any(st["age"] <= 15 or st.get("busy") for st in mine):
-            return {"ok": False, "retry_safe": True, "error": "the BridgeLine panel with '%s' open has been silent for %d s and is not running a command. Nothing was sent. A dialog may be open in After Effects (close it), or AE is closed or frozen. If no dialog is open, untick and tick Listen in the panel (or reopen Window > BridgeLine.jsx), then send again." % (os.path.basename(project), min(st["age"] for st in mine))}, 2
+            if not nudged and not os.environ.get("BRIDGELINE_NO_NUDGE"):
+                return mine, "revive"
+            return {"ok": False, "retry_safe": True, "error": "the BridgeLine panel with '%s' open has been silent for %d s and is not running a command. Nothing was sent. A dialog may be open in After Effects (close it), or AE is closed or frozen. If no dialog is open, reopen the panel (Window > BridgeLine.jsx), then send again." % (os.path.basename(project), min(st["age"] for st in mine))}, 2
     tmp = CMD + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         msg = {"id": cid, "command": command, "args": args}
@@ -142,8 +287,20 @@ def send(command, args, timeout=120, project=None):
     # untouched file as "nobody is listening" after that window has passed.
     pickup = 20 if project else 4
     t0 = time.time()
+    checked = 0
     while time.time() - t0 < timeout:
-        if os.path.exists(CMD) and time.time() - t0 > pickup:
+        waited = time.time() - t0
+        if os.path.exists(CMD) and not nudged and waited > 2 and waited - checked > 1:
+            # the panel went silent while the command waits (its heartbeat is older than 15 s): withdraw it, wake AE
+            checked = waited
+            stuck = silent_panels(project)
+            if stuck and not os.environ.get("BRIDGELINE_NO_NUDGE"):
+                try:
+                    os.remove(CMD)
+                    return stuck, "revive"
+                except OSError:
+                    pass   # just picked up
+        if os.path.exists(CMD) and waited > pickup:
             try:
                 os.remove(CMD)
             except OSError:
@@ -198,6 +355,11 @@ def repo_version():
         except OSError:
             pass
     return None
+
+
+# the code this process runs (an MCP server keeps it until the client restarts it, even after the files are updated)
+RUNNING_VERSION = repo_version()
+STARTED = time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def latest_release():

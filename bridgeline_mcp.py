@@ -32,6 +32,7 @@ def mlog(s):
             f.write("%s  [%d] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), s))
     except Exception:
         pass
+aeb.LOG = mlog   # nudges of a stuck After Effects go to mcp_log.txt
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 MAX_TEXT = 60000
 
@@ -123,7 +124,20 @@ def send(command, cargs, project, timeout=None):
     res, code = aeb.send(command, cargs or {}, timeout, project)
     if command == "ping" and code == 0:
         aeb.check_updates(res)
+        stale = stale_code()
+        if stale:
+            upd = res.setdefault("update", {"where": "mcp", "available": aeb.repo_version()})
+            upd["message"] = (upd.get("message", "") + " " + stale).strip()
     return res, code
+
+
+def stale_code():
+    """The files were updated after this server started: it still runs the old code until the MCP client restarts it."""
+    disk = aeb.repo_version()
+    if disk and VERSION != "?" and disk != VERSION:
+        return ("This MCP server still runs BridgeLine %s code, the files are %s: ask the user to quit and reopen the MCP "
+                "client (Claude, Codex, Cursor...) so the server restarts with the new code." % (VERSION, disk))
+    return ""
 
 
 def frames_content(res, max_w=960, limit=8):

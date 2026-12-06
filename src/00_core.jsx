@@ -10,7 +10,7 @@
 */
 (function (thisObj) {
 
-var RB = { VERSION: "1.0.7", cmds: {}, logLines: [], warnings: [], busy: false, ui: null };
+var RB = { VERSION: "1.0.8", cmds: {}, logLines: [], warnings: [], busy: false, ui: null };
 RB.root = Folder.myDocuments.fsName + "/bridgeline";
 RB.cmdPath = RB.root + "/command.json";
 RB.resPath = RB.root + "/result.json";
@@ -859,6 +859,14 @@ function keysOut(p, withEase) {
                 for (j = 0; j < eo.length; j++) b.push([rnd(eo[j].speed), rnd(eo[j].influence)]);
                 o.ease = [a, b];
             }
+            if (withEase && p.isSpatial) {
+                var ti = p.keyInSpatialTangent(k), to = p.keyOutSpatialTangent(k), nz = false;
+                for (j = 0; j < ti.length; j++) if (Math.abs(ti[j]) > 0.001 || Math.abs(to[j]) > 0.001) nz = true;
+                if (nz) { o.inTangent = rnd(ti); o.outTangent = rnd(to); }
+                if (p.keySpatialAutoBezier(k)) o.spatial = "auto";
+                else if (p.keySpatialContinuous(k)) o.spatial = "continuous";
+                if (p.keyRoving(k)) o.roving = true;
+            }
         } catch (e) {}
         r.push(o);
     }
@@ -931,7 +939,7 @@ function easeArray(p, k, spec, side) {
     return r;
 }
 // spec: {interp:"linear|bezier|hold"|[in,out], ease:"easy|easyIn|easyOut"|influence|[speed,influence], easeIn, easeOut}
-function applyKeySpec(p, k, spec) {
+function applyKeySpec(p, k, spec, noArc) {
     var KIT = KeyframeInterpolationType;
     if (spec.interp !== undefined) {
         var ii = isArr(spec.interp) ? spec.interp[0] : spec.interp, oi = isArr(spec.interp) ? spec.interp[1] : spec.interp;
@@ -959,8 +967,46 @@ function applyKeySpec(p, k, spec) {
         else if (spec.spatial === "auto") p.setSpatialAutoBezierAtKey(k, true);
         else if (spec.spatial === "continuous") p.setSpatialContinuousAtKey(k, true);
     }
+    if ((spec.inTangent !== undefined || spec.outTangent !== undefined) && p.isSpatial) {
+        // motion-path handles in px, relative to the key's value (as in AE: the in handle points back along the path)
+        var dim = p.keyValue(k).length;
+        p.setSpatialAutoBezierAtKey(k, false);
+        p.setSpatialTangentsAtKey(k, spatialVec(spec.inTangent, p.keyInSpatialTangent(k), dim),
+            spatialVec(spec.outTangent, p.keyOutSpatialTangent(k), dim));
+    }
+    if (spec.arc !== undefined && !noArc) applyArc(p, k, spec.arc);
     if (spec.roving !== undefined) try { p.setRovingAtKey(k, !!spec.roving); } catch (e) {}
     if (spec.label !== undefined) try { p.setLabelAtKey(k, spec.label); } catch (e) {}
+}
+
+function spatialVec(v, cur, dim) {
+    if (v === undefined || v === null) return cur;
+    if (!isArr(v) || v.length < 2) fail("inTangent / outTangent must be [x, y] or [x, y, z] in px");
+    var r = [];
+    for (var i = 0; i < dim; i++) r.push(i < v.length ? Number(v[i]) : 0);
+    return r;
+}
+// Curve the motion path from key k to key k+1 into an arc with two handles (no extra key).
+// bend = how far the middle of the path moves sideways, as a fraction of the straight distance:
+// positive = to the right of the direction of travel as seen on screen, negative = to the left.
+// 0 = straight line. 0.5 is about a half circle.
+function applyArc(p, k, bend) {
+    if (!p.isSpatial) fail("arc works on spatial properties (Position, Anchor Point, effect points)");
+    if (k >= p.numKeys) return false;   // last key: no segment after it
+    bend = Number(bend);
+    if (isNaN(bend)) fail("arc must be a number (fraction of the distance, e.g. 0.25 or -0.25)");
+    var a = p.keyValue(k), b = p.keyValue(k + 1), dim = a.length, d = [], i;
+    for (i = 0; i < dim; i++) d.push(b[i] - a[i]);
+    var len = Math.sqrt(d[0] * d[0] + d[1] * d[1]);
+    if (len < 0.001) fail("arc: keys " + k + " and " + (k + 1) + " are at the same position");
+    var h = 4 / 3 * bend * len, nx = -d[1] / len, ny = d[0] / len;   // screen y points down: (-dy, dx) is the right side
+    var out = [d[0] / 3 + nx * h, d[1] / 3 + ny * h], inn = [-d[0] / 3 + nx * h, -d[1] / 3 + ny * h];
+    if (dim > 2) { out.push(d[2] / 3); inn.push(-d[2] / 3); }
+    p.setSpatialAutoBezierAtKey(k, false);
+    p.setSpatialAutoBezierAtKey(k + 1, false);
+    p.setSpatialTangentsAtKey(k, p.keyInSpatialTangent(k), out);
+    p.setSpatialTangentsAtKey(k + 1, inn, p.keyOutSpatialTangent(k + 1));
+    return true;
 }
 
 // ---------------------------------------------------------------- 2D transform math (approximate: ignores 3D, orientation, auto-orient)

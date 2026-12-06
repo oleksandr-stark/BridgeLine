@@ -50,6 +50,9 @@ On Windows:
 - Client edits: `offsetValues` ("move it up 40 px" keeps every key and its easing), `splitLayer`, `reverseKeyframes`,
   `removeKeyframes {"keepValue":"last"}`.
 - Before handing work back: `lintMotion` (and `audit`, `textLayout`).
+- Curved motion between two keys (no extra key): `arc` on a key in `addKeyframes` / `setKeyInterpolation`
+  (0.25 = the middle of the path moves 25 % of the distance to the right of travel on screen, negative = left).
+  Exact handles: `inTangent` / `outTangent` in px relative to the key. `dumpProperty` shows the handles.
 - Verify a batch in one round trip: `batch {"diff":true,...}`.
 - Music: `tools/beats.py music.wav --what all --out m.csv` -> `markersFromFile`.
 - Camera: `cameraMove` (dolly / truck / pedestal / orbit / dollyZoom / handheld) on a two-node camera.
@@ -74,7 +77,13 @@ On Windows:
   and has not answered (still running, or a dialog in AE): never resend a change blindly - `python3 aeb.py status <id>` shows
   its result once it finishes; otherwise read the state first. `python3 aeb.py status` shows what each open panel is doing
   (project, Listen, Allow changes, busy with which command for how long). A panel that has been silent and idle for over
-  15 s is refused at once: ask the user to close any dialog in After Effects, or to untick and tick Listen in the panel.
+  15 s gets a nudge: the client starts an empty script in that After Effects to wake it up (AE stays in a hidden
+  "modal dialog" state after File > Project Settings on Windows and runs no script) and waits up to 30 s. If the panel
+  comes back, the command runs and its result has `recovered`: carry on, at most mention it in one line. If the error
+  says the panel is still silent, AE has shown "Cannot run a script while a modal dialog is waiting for response": ask
+  the user to click OK there, then send again - that second try wakes the panel (also when the user clicked OK
+  already). `BRIDGELINE_NO_NUDGE=1` turns the nudge off.
+- If a `ping` result's `update` says the MCP server still runs old code, ask the user to quit and reopen the MCP client.
 - **After every write**, verify the result by reading back. Compare ids and names of the neighbouring layers too.
   Never assume a new or copied layer is "layer 1"; find it by id.
 - **Complex changes** go in several steps: first create/copy → check → then configure by name/id.

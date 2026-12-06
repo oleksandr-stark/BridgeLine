@@ -11,8 +11,8 @@ terminal commands (Claude Code, including the Code tab of Claude Desktop) or an 
 
 The panel exposes 151 fixed commands and has no `eval`. It cannot run arbitrary code, launch shell commands or open network connections. It is not tied to any template or project.
 
-Version 1.0.7. Tested on After Effects 2026 (26.5) and 27.0 Beta on macOS: 52/52 test scenarios pass.
-**Windows** support is new in 1.0.3 and not yet tested on a real Windows machine: please report what breaks.
+Version 1.0.8. Tested on After Effects 2027 (27.0) on macOS: 53/53 test scenarios pass (the previous version also on After Effects 2026).
+**Windows** (since 1.0.3) is used daily by testers with After Effects 2026; the full test run on Windows is still pending: please report what breaks.
 
 ---
 
@@ -80,7 +80,7 @@ CHANGELOG.md            version history
   - `status/<AE version>.json`: each panel's heartbeat (project, Listen, Allow changes, current command). The client uses it to
     explain a silence and to refuse at once a command for a project no After Effects has open.
   - `results/<id>.json`: the last 100 results by command id (`aeb.py status <id>`).
-- The panel checks for a new command every 300 ms while **Listen** is on.
+- The panel checks for a new command every 1.5 s while idle and every 300 ms for 30 s after each command, while **Listen** is on.
 - Nothing here is specific to one AI vendor: any program that writes `command.json` and reads `result.json` can drive the panel. `aeb.py` is just the reference client.
 - Client usage:
   ```bash
@@ -196,6 +196,11 @@ See [docs/RECIPES.md](docs/RECIPES.md) for how they are used.
 - **Moving a text layer's inPoint can change its outPoint** (seen in AE 26.5). After `setTiming`, read the layer back and fix the outPoint if needed.
 - **Comp duration is rounded to frames** (13.56 s at 30 fps becomes 13.5667). Compare with a tolerance.
 - **Precomps with `startTime` ≠ 0** (e.g. 1 s handles): local time = parent time − startTime. Account for it when matching timecodes.
+
+- **File > Project Settings on Windows (AE 26.5) can leave After Effects in a hidden "dialog is open" state**: AE then
+  runs no script at all (BridgeLine and any other script) until one is started by hand and its error message
+  "Cannot run a script while a modal dialog is waiting for response" is closed with OK. The agent starts that script
+  itself; click OK and ask it to try again. An After Effects bug - accepted, not worked around further.
 
 ### Measured by others, handled here
 

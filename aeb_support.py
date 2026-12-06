@@ -287,6 +287,8 @@ def report(raw=False, lines=80, project=None):
            "| | |", "|---|---|",
            "| BridgeLine panel (answering) | %s |" % (ping.get("bridge") or "no answer"),
            "| BridgeLine files | %s |" % info.get("files_version"),
+           "| Client code running | %s (%s, pid %d, started %s)%s |" % (aeb.RUNNING_VERSION, os.path.basename(sys.argv[0] or "?"), os.getpid(), aeb.STARTED,
+               " - OLDER than the files: restart the MCP client" if aeb.RUNNING_VERSION and info.get("files_version") and aeb.RUNNING_VERSION != info.get("files_version") else ""),
            "| After Effects (answering) | %s %s |" % (ping.get("ae") or "-", ping.get("aeLanguage") or ""),
            "| OS | %s |" % info.get("os"),
            "| Python | %s |" % info.get("python"),

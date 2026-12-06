@@ -10,7 +10,7 @@
 */
 (function (thisObj) {
 
-var RB = { VERSION: "1.0.7", cmds: {}, logLines: [], warnings: [], busy: false, ui: null };
+var RB = { VERSION: "1.0.8", cmds: {}, logLines: [], warnings: [], busy: false, ui: null };
 RB.root = Folder.myDocuments.fsName + "/bridgeline";
 RB.cmdPath = RB.root + "/command.json";
 RB.resPath = RB.root + "/result.json";
@@ -859,6 +859,14 @@ function keysOut(p, withEase) {
                 for (j = 0; j < eo.length; j++) b.push([rnd(eo[j].speed), rnd(eo[j].influence)]);
                 o.ease = [a, b];
             }
+            if (withEase && p.isSpatial) {
+                var ti = p.keyInSpatialTangent(k), to = p.keyOutSpatialTangent(k), nz = false;
+                for (j = 0; j < ti.length; j++) if (Math.abs(ti[j]) > 0.001 || Math.abs(to[j]) > 0.001) nz = true;
+                if (nz) { o.inTangent = rnd(ti); o.outTangent = rnd(to); }
+                if (p.keySpatialAutoBezier(k)) o.spatial = "auto";
+                else if (p.keySpatialContinuous(k)) o.spatial = "continuous";
+                if (p.keyRoving(k)) o.roving = true;
+            }
         } catch (e) {}
         r.push(o);
     }
@@ -931,7 +939,7 @@ function easeArray(p, k, spec, side) {
     return r;
 }
 // spec: {interp:"linear|bezier|hold"|[in,out], ease:"easy|easyIn|easyOut"|influence|[speed,influence], easeIn, easeOut}
-function applyKeySpec(p, k, spec) {
+function applyKeySpec(p, k, spec, noArc) {
     var KIT = KeyframeInterpolationType;
     if (spec.interp !== undefined) {
         var ii = isArr(spec.interp) ? spec.interp[0] : spec.interp, oi = isArr(spec.interp) ? spec.interp[1] : spec.interp;
@@ -959,8 +967,46 @@ function applyKeySpec(p, k, spec) {
         else if (spec.spatial === "auto") p.setSpatialAutoBezierAtKey(k, true);
         else if (spec.spatial === "continuous") p.setSpatialContinuousAtKey(k, true);
     }
+    if ((spec.inTangent !== undefined || spec.outTangent !== undefined) && p.isSpatial) {
+        // motion-path handles in px, relative to the key's value (as in AE: the in handle points back along the path)
+        var dim = p.keyValue(k).length;
+        p.setSpatialAutoBezierAtKey(k, false);
+        p.setSpatialTangentsAtKey(k, spatialVec(spec.inTangent, p.keyInSpatialTangent(k), dim),
+            spatialVec(spec.outTangent, p.keyOutSpatialTangent(k), dim));
+    }
+    if (spec.arc !== undefined && !noArc) applyArc(p, k, spec.arc);
     if (spec.roving !== undefined) try { p.setRovingAtKey(k, !!spec.roving); } catch (e) {}
     if (spec.label !== undefined) try { p.setLabelAtKey(k, spec.label); } catch (e) {}
+}
+
+function spatialVec(v, cur, dim) {
+    if (v === undefined || v === null) return cur;
+    if (!isArr(v) || v.length < 2) fail("inTangent / outTangent must be [x, y] or [x, y, z] in px");
+    var r = [];
+    for (var i = 0; i < dim; i++) r.push(i < v.length ? Number(v[i]) : 0);
+    return r;
+}
+// Curve the motion path from key k to key k+1 into an arc with two handles (no extra key).
+// bend = how far the middle of the path moves sideways, as a fraction of the straight distance:
+// positive = to the right of the direction of travel as seen on screen, negative = to the left.
+// 0 = straight line. 0.5 is about a half circle.
+function applyArc(p, k, bend) {
+    if (!p.isSpatial) fail("arc works on spatial properties (Position, Anchor Point, effect points)");
+    if (k >= p.numKeys) return false;   // last key: no segment after it
+    bend = Number(bend);
+    if (isNaN(bend)) fail("arc must be a number (fraction of the distance, e.g. 0.25 or -0.25)");
+    var a = p.keyValue(k), b = p.keyValue(k + 1), dim = a.length, d = [], i;
+    for (i = 0; i < dim; i++) d.push(b[i] - a[i]);
+    var len = Math.sqrt(d[0] * d[0] + d[1] * d[1]);
+    if (len < 0.001) fail("arc: keys " + k + " and " + (k + 1) + " are at the same position");
+    var h = 4 / 3 * bend * len, nx = -d[1] / len, ny = d[0] / len;   // screen y points down: (-dy, dx) is the right side
+    var out = [d[0] / 3 + nx * h, d[1] / 3 + ny * h], inn = [-d[0] / 3 + nx * h, -d[1] / 3 + ny * h];
+    if (dim > 2) { out.push(d[2] / 3); inn.push(-d[2] / 3); }
+    p.setSpatialAutoBezierAtKey(k, false);
+    p.setSpatialAutoBezierAtKey(k + 1, false);
+    p.setSpatialTangentsAtKey(k, p.keyInSpatialTangent(k), out);
+    p.setSpatialTangentsAtKey(k + 1, inn, p.keyOutSpatialTangent(k + 1));
+    return true;
 }
 
 // ---------------------------------------------------------------- 2D transform math (approximate: ignores 3D, orientation, auto-orient)
@@ -1443,7 +1489,7 @@ RB.ARGS = {
     setExpression: "_retried all comp enabled expression layer layerType layers match path selected",
     setGradient: "_retried comp end highlightAngle highlightLength layer opacity path start type",
     setItem: "_retried comment item label name",
-    setKeyInterpolation: "_retried all comp ease easeIn easeOut indexes interp label layer layerType layers match path paths range roving selected selectedKeys spatial times",
+    setKeyInterpolation: "_retried all arc comp ease easeIn easeOut inTangent indexes interp label layer layerType layers match outTangent path paths range roving selected selectedKeys spatial times",
     setMarker: "_retried all chapter comment comp duration index label layer match newTime shift time url",
     setMask: "* _retried comp layer mask newName",
     setParent: "_retried all comp keepTransform layer layerType layers match parent selected",
@@ -2580,12 +2626,13 @@ def("setProperties", { w: 1 }, "Many values at once. args: comp, items:[{layer, 
     return { count: r.length, set: r };
 });
 
-def("addKeyframes", { w: 1 }, "Add keys. args: comp, layer(s), path, keys:[{t, v, interp, ease:'easy'|'easyIn'|'easyOut'|influence|[speed,influence], easeIn, easeOut, spatial:'linear'|'auto'|'continuous', roving}], [relativeTo] 'in'|'out' (t relative to layer in/out point), [clear] remove existing keys first", function (a) {
+def("addKeyframes", { w: 1 }, "Add keys. args: comp, layer(s), path, keys:[{t, v, interp, ease:'easy'|'easyIn'|'easyOut'|influence|[speed,influence], easeIn, easeOut, spatial:'linear'|'auto'|'continuous', inTangent, outTangent, arc, roving}] - inTangent/outTangent: motion-path handles [x,y] px relative to the key; arc: curve the path to the NEXT key with handles only (fraction of the distance, + = bulge to the right of travel on screen, - = left, 0.5 ~ half circle), [relativeTo] 'in'|'out' (t relative to layer in/out point), [clear] remove existing keys first", function (a) {
     var c = getComp(a.comp), ls = getLayers(c, a), r = [];
     if (!a.keys || !a.keys.length) fail("keys are required");
     for (var i = 0; i < ls.length; i++) {
         var l = ls[i], p = resolveProp(l, a.path);
         if (!p.canVaryOverTime) fail("Property cannot be keyframed: " + propPath(p));
+        var arcs = [];
         withUnlocked(l, function () {
             if (a.clear) for (var q = p.numKeys; q >= 1; q--) p.removeKey(q);
             for (var j = 0; j < a.keys.length; j++) {
@@ -2594,8 +2641,10 @@ def("addKeyframes", { w: 1 }, "Add keys. args: comp, layer(s), path, keys:[{t, v
                 else if (a.relativeTo === "out") t += l.outPoint;
                 if (ks.v !== undefined) p.setValueAtTime(t, valIn(p, ks.v, t));
                 else p.addKey(t);
-                applyKeySpec(p, p.nearestKeyIndex(t), ks);
+                applyKeySpec(p, p.nearestKeyIndex(t), ks, true);   // arcs below: the next key may not exist yet
+                if (ks.arc !== undefined) arcs.push([t, ks.arc]);
             }
+            for (var m = 0; m < arcs.length; m++) applyArc(p, p.nearestKeyIndex(arcs[m][0]), arcs[m][1]);
         });
         r.push({ layer: lref(l), path: propPath(p), numKeys: p.numKeys });
     }
@@ -2701,7 +2750,7 @@ def("moveKeyframes", { w: 1 }, "Move keys in time. args: comp, layer(s), [path|p
     return { moved: n };
 });
 
-def("setKeyInterpolation", { w: 1 }, "Interpolation / easing on existing keys. args: comp, layer(s), [path|paths], key filter ([times]|[range]|[indexes]|[selectedKeys]|all), interp, ease, easeIn, easeOut, spatial, roving", function (a) {
+def("setKeyInterpolation", { w: 1 }, "Interpolation / easing on existing keys. args: comp, layer(s), [path|paths], key filter ([times]|[range]|[indexes]|[selectedKeys]|all), interp, ease, easeIn, easeOut, spatial, inTangent, outTangent, arc (path from each selected key to the next), roving", function (a) {
     var c = getComp(a.comp), ls = getLayers(c, a), n = 0;
     for (var i = 0; i < ls.length; i++) {
         var ps = keyedProps(ls[i], a);
@@ -4670,7 +4719,7 @@ function cmdAgeSec(f) {
 // update.json into the exchange folder; the panel only reads it and shows a notice.
 RB.updPath = RB.root + "/update.json";
 RB.updStamp = null;
-RB.updTicks = 0;
+RB.updAt = 0;
 
 function versionNewer(a, b) {
     var x = String(a).split("."), y = String(b).split("."), i, n = Math.max(x.length, y.length);
@@ -4707,7 +4756,7 @@ RB.checkUpdateNote = function () {
 // frozen by a dialog) and route a command to the AE that has the project open without waiting.
 // results/<id>.json: every result kept by id (last 100), so a late answer is not lost when the next command overwrites result.json.
 RB.statusPath = RB.root + "/status/" + safeName(app.version) + ".json";
-RB.statusTicks = 0;
+RB.statusAt = 0;
 RB.busyCmd = null; RB.busySince = null;
 RB.writeStatus = function () {
     try {
@@ -4733,8 +4782,10 @@ RB.keepResult = function (res) {
 RB.keptCount = 0;
 
 RB.tick = function () {
-    if (!RB.busy && (RB.updTicks++ % 20) === 0) { try { RB.checkUpdateNote(); } catch (eu) {} }
-    if (!RB.busy && (RB.statusTicks++ % 7) === 0) RB.writeStatus();
+    // by time, not by tick count: the tick rate changes (RB.FAST / RB.SLOW)
+    var now0 = new Date().getTime();
+    if (!RB.busy && now0 - RB.updAt >= 6000) { RB.updAt = now0; try { RB.checkUpdateNote(); } catch (eu) {} }
+    if (!RB.busy && now0 - RB.statusAt >= 2000) { RB.statusAt = now0; RB.writeStatus(); }
     if (RB.busy || !RB.ui || !RB.ui.listen.value) return;
     var f = new File(RB.cmdPath);
     if (!f.exists) return;
@@ -4788,6 +4839,7 @@ RB.tick = function () {
     RB.keepResult(res);
     RB.busyCmd = null; RB.busySince = null; RB.writeStatus();
     RB.setStatus();
+    RB.hotUntil = new Date().getTime() + RB.HOT_MS;   // the agent is working: poll fast for a while
     RB.busy = false;
 };
 
@@ -4885,15 +4937,19 @@ function buildUI(thisObj) {
 }
 
 // ---------------------------------------------------------------- polling loop
-// app.scheduleTask calls __bridgeLineTick by name every 300 ms. A user report (Windows, AE 26.5) showed the loop
-// stopping after File > Project Settings while the panel UI still worked, so the loop can be re-armed from the UI:
-// Listen, any button, focus or mouse over the panel. Errors inside a tick are logged (at most every 30 s).
+// app.scheduleTask calls __bridgeLineTick by name. A user report (Windows, AE 26.5) showed the loop stopping after
+// File > Project Settings while the panel UI still worked, so the loop can be re-armed from the UI: Listen, any
+// button, focus or mouse over the panel. Errors inside a tick are logged (at most every 30 s).
+// Rate: every tick is a script run, and a script run that meets a modal dialog opening seems to leave AE in its
+// stuck "modal dialog is waiting" state (it happened only with the panel open). So the panel polls fast (RB.FAST)
+// only for RB.HOT_MS after a command, and slowly (RB.SLOW) when idle: about 5x fewer script runs.
+RB.FAST = 300; RB.SLOW = 1500; RB.HOT_MS = 30000; RB.hotUntil = 0; RB.rate = RB.SLOW;
 RB.lastTick = new Date().getTime(); RB.tickErrAt = 0; RB.taskId = null;
 RB.silentSec = function () { return Math.round((new Date().getTime() - RB.lastTick) / 1000); };
 RB.loopStale = function () {
     var lost = false;
     try { lost = typeof $.global.__bridgeLineTick !== "function"; } catch (e) { lost = true; }
-    return lost || new Date().getTime() - RB.lastTick > 3000;
+    return lost || new Date().getTime() - RB.lastTick > 2 * RB.SLOW + 2000;
 };
 RB.arm = function (why) {
     $.global.__bridgeLineTick = function () {
@@ -4904,15 +4960,32 @@ RB.arm = function (why) {
             if (RB.lastTick - RB.tickErrAt > 30000) { RB.tickErrAt = RB.lastTick; try { RB.log("! polling error: " + errStr(e)); } catch (e2) {} }
         }
         RB.lastTick = new Date().getTime();   // again: a long command ran inside this tick
+        var want = RB.lastTick < RB.hotUntil ? RB.FAST : RB.SLOW;
+        if (want !== RB.rate && !RB.busy) { try { RB.schedule(want); } catch (e5) {} }
     };
-    try { if (RB.taskId !== null) app.cancelTask(RB.taskId); } catch (e3) {}
-    try { if ($.global.__bridgeLineTask && $.global.__bridgeLineTask !== RB.taskId) app.cancelTask($.global.__bridgeLineTask); } catch (e4) {}
-    RB.taskId = $.global.__bridgeLineTask = app.scheduleTask("__bridgeLineTick()", 300, true);
+    RB.schedule(RB.lastTick < RB.hotUntil ? RB.FAST : RB.SLOW);
     RB.lastTick = new Date().getTime();
     if (why) { RB.log(why); RB.writeStatus(); }
 };
+// (re)start the repeating task at this rate; the old one is cancelled first
+RB.schedule = function (ms) {
+    try { if (RB.taskId !== null) app.cancelTask(RB.taskId); } catch (e3) {}
+    try { if ($.global.__bridgeLineTask && $.global.__bridgeLineTask !== RB.taskId) app.cancelTask($.global.__bridgeLineTask); } catch (e4) {}
+    RB.taskId = $.global.__bridgeLineTask = app.scheduleTask("__bridgeLineTick()", ms, true);
+    RB.rate = ms;
+};
 RB.ensureLoop = function () {
     if (!RB.busy && RB.loopStale()) { RB.arm("Polling restarted (silent for " + RB.silentSec() + " s)"); try { RB.setStatus(); } catch (e) {} }
+};
+// Called by the empty script the client starts from outside when the panel is silent (aeb.py nudge): after AE was
+// stuck in a "modal dialog" state, or when the scheduled task was dropped. Re-arms the loop and writes a heartbeat.
+$.global.__bridgeLineNudge = function () {
+    if (RB.busy) return;
+    try { if (!RB.ui || RB.ui.listen.value === undefined) return; } catch (e0) { return; }   // this panel was closed
+    if (RB.loopStale()) RB.arm("Polling restarted by the client (silent for " + RB.silentSec() + " s)");
+    else RB.log("Client nudge: polling was running");
+    RB.writeStatus();
+    try { RB.setStatus(); } catch (e) {}
 };
 
 // ---------------------------------------------------------------- start

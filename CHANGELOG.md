@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.8
+- **The panel stopped answering after File > Project Settings (Windows)**: this is an After Effects bug - AE stays in
+  a hidden "dialog is open" state and runs no script at all, not only BridgeLine. Now the agent wakes After Effects up
+  by itself: AE shows "Cannot run a script while a modal dialog is waiting for response" - click OK and ask the agent
+  to try again. No more reopening the panel. On macOS the first time asks to allow controlling After Effects.
+- The panel checks for commands every 1.5 s while idle (300 ms for 30 s after each command): far fewer script runs in
+  After Effects, which seem to be what trips that bug - it showed up only with the panel open.
+- **Curved motion paths:** the agent can bend the path between two keys with handles only, as you do by hand
+  (`arc`), or set exact in/out handles of a key. Idea from a user.
+- After an update the MCP server says when it still runs the old code: restart Claude / Codex / Cursor.
+
 ## 1.0.7
 - **Windows + MCP: fixed "Transport closed"** and garbled non-English names. The clients now talk UTF-8 on every system.
 - **The panel recovers if its checking stops** (seen on Windows after File > Project Settings): untick and tick Listen,

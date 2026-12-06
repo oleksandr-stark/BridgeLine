@@ -27,7 +27,7 @@ function cmdAgeSec(f) {
 // update.json into the exchange folder; the panel only reads it and shows a notice.
 RB.updPath = RB.root + "/update.json";
 RB.updStamp = null;
-RB.updTicks = 0;
+RB.updAt = 0;
 
 function versionNewer(a, b) {
     var x = String(a).split("."), y = String(b).split("."), i, n = Math.max(x.length, y.length);
@@ -64,7 +64,7 @@ RB.checkUpdateNote = function () {
 // frozen by a dialog) and route a command to the AE that has the project open without waiting.
 // results/<id>.json: every result kept by id (last 100), so a late answer is not lost when the next command overwrites result.json.
 RB.statusPath = RB.root + "/status/" + safeName(app.version) + ".json";
-RB.statusTicks = 0;
+RB.statusAt = 0;
 RB.busyCmd = null; RB.busySince = null;
 RB.writeStatus = function () {
     try {
@@ -90,8 +90,10 @@ RB.keepResult = function (res) {
 RB.keptCount = 0;
 
 RB.tick = function () {
-    if (!RB.busy && (RB.updTicks++ % 20) === 0) { try { RB.checkUpdateNote(); } catch (eu) {} }
-    if (!RB.busy && (RB.statusTicks++ % 7) === 0) RB.writeStatus();
+    // by time, not by tick count: the tick rate changes (RB.FAST / RB.SLOW)
+    var now0 = new Date().getTime();
+    if (!RB.busy && now0 - RB.updAt >= 6000) { RB.updAt = now0; try { RB.checkUpdateNote(); } catch (eu) {} }
+    if (!RB.busy && now0 - RB.statusAt >= 2000) { RB.statusAt = now0; RB.writeStatus(); }
     if (RB.busy || !RB.ui || !RB.ui.listen.value) return;
     var f = new File(RB.cmdPath);
     if (!f.exists) return;
@@ -145,6 +147,7 @@ RB.tick = function () {
     RB.keepResult(res);
     RB.busyCmd = null; RB.busySince = null; RB.writeStatus();
     RB.setStatus();
+    RB.hotUntil = new Date().getTime() + RB.HOT_MS;   // the agent is working: poll fast for a while
     RB.busy = false;
 };
 
@@ -242,15 +245,19 @@ function buildUI(thisObj) {
 }
 
 // ---------------------------------------------------------------- polling loop
-// app.scheduleTask calls __bridgeLineTick by name every 300 ms. A user report (Windows, AE 26.5) showed the loop
-// stopping after File > Project Settings while the panel UI still worked, so the loop can be re-armed from the UI:
-// Listen, any button, focus or mouse over the panel. Errors inside a tick are logged (at most every 30 s).
+// app.scheduleTask calls __bridgeLineTick by name. A user report (Windows, AE 26.5) showed the loop stopping after
+// File > Project Settings while the panel UI still worked, so the loop can be re-armed from the UI: Listen, any
+// button, focus or mouse over the panel. Errors inside a tick are logged (at most every 30 s).
+// Rate: every tick is a script run, and a script run that meets a modal dialog opening seems to leave AE in its
+// stuck "modal dialog is waiting" state (it happened only with the panel open). So the panel polls fast (RB.FAST)
+// only for RB.HOT_MS after a command, and slowly (RB.SLOW) when idle: about 5x fewer script runs.
+RB.FAST = 300; RB.SLOW = 1500; RB.HOT_MS = 30000; RB.hotUntil = 0; RB.rate = RB.SLOW;
 RB.lastTick = new Date().getTime(); RB.tickErrAt = 0; RB.taskId = null;
 RB.silentSec = function () { return Math.round((new Date().getTime() - RB.lastTick) / 1000); };
 RB.loopStale = function () {
     var lost = false;
     try { lost = typeof $.global.__bridgeLineTick !== "function"; } catch (e) { lost = true; }
-    return lost || new Date().getTime() - RB.lastTick > 3000;
+    return lost || new Date().getTime() - RB.lastTick > 2 * RB.SLOW + 2000;
 };
 RB.arm = function (why) {
     $.global.__bridgeLineTick = function () {
@@ -261,15 +268,32 @@ RB.arm = function (why) {
             if (RB.lastTick - RB.tickErrAt > 30000) { RB.tickErrAt = RB.lastTick; try { RB.log("! polling error: " + errStr(e)); } catch (e2) {} }
         }
         RB.lastTick = new Date().getTime();   // again: a long command ran inside this tick
+        var want = RB.lastTick < RB.hotUntil ? RB.FAST : RB.SLOW;
+        if (want !== RB.rate && !RB.busy) { try { RB.schedule(want); } catch (e5) {} }
     };
-    try { if (RB.taskId !== null) app.cancelTask(RB.taskId); } catch (e3) {}
-    try { if ($.global.__bridgeLineTask && $.global.__bridgeLineTask !== RB.taskId) app.cancelTask($.global.__bridgeLineTask); } catch (e4) {}
-    RB.taskId = $.global.__bridgeLineTask = app.scheduleTask("__bridgeLineTick()", 300, true);
+    RB.schedule(RB.lastTick < RB.hotUntil ? RB.FAST : RB.SLOW);
     RB.lastTick = new Date().getTime();
     if (why) { RB.log(why); RB.writeStatus(); }
 };
+// (re)start the repeating task at this rate; the old one is cancelled first
+RB.schedule = function (ms) {
+    try { if (RB.taskId !== null) app.cancelTask(RB.taskId); } catch (e3) {}
+    try { if ($.global.__bridgeLineTask && $.global.__bridgeLineTask !== RB.taskId) app.cancelTask($.global.__bridgeLineTask); } catch (e4) {}
+    RB.taskId = $.global.__bridgeLineTask = app.scheduleTask("__bridgeLineTick()", ms, true);
+    RB.rate = ms;
+};
 RB.ensureLoop = function () {
     if (!RB.busy && RB.loopStale()) { RB.arm("Polling restarted (silent for " + RB.silentSec() + " s)"); try { RB.setStatus(); } catch (e) {} }
+};
+// Called by the empty script the client starts from outside when the panel is silent (aeb.py nudge): after AE was
+// stuck in a "modal dialog" state, or when the scheduled task was dropped. Re-arms the loop and writes a heartbeat.
+$.global.__bridgeLineNudge = function () {
+    if (RB.busy) return;
+    try { if (!RB.ui || RB.ui.listen.value === undefined) return; } catch (e0) { return; }   // this panel was closed
+    if (RB.loopStale()) RB.arm("Polling restarted by the client (silent for " + RB.silentSec() + " s)");
+    else RB.log("Client nudge: polling was running");
+    RB.writeStatus();
+    try { RB.setStatus(); } catch (e) {}
 };
 
 // ---------------------------------------------------------------- start

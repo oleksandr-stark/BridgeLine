@@ -397,6 +397,26 @@ def _():
     check("k" not in prop("T_Main", "CTRL", "position"), "all removed")
 
 
+@test("motion path: arc between two keys, explicit handles, read back")
+def _():
+    # 2 keys, arc 0.25: the path bulges 25 % of the distance to the right of travel (moving right = down on screen)
+    r("addKeyframes", {"comp": "T_Main", "layer": "CTRL", "path": "position", "clear": True, "keys": [
+        {"t": 0, "v": [100, 300], "arc": 0.25}, {"t": 2, "v": [500, 300]}]})
+    k = prop("T_Main", "CTRL", "position")["k"]
+    check(len(k) == 2, "no extra key: %d" % len(k))
+    check(close(k[0]["outTangent"][1], 133.33, 0.1) and close(k[1]["inTangent"][1], 133.33, 0.1), "handles %s" % k)
+    mid = val("T_Main", "CTRL", "position", 1)
+    check(close(mid[0], 300, 3) and close(mid[1], 400, 3), "apex at mid time %s" % mid)
+    r("setKeyInterpolation", {"comp": "T_Main", "layer": "CTRL", "path": "position", "indexes": [1], "arc": -0.25})
+    mid = val("T_Main", "CTRL", "position", 1)
+    check(close(mid[1], 200, 3), "negative arc bulges up %s" % mid)
+    r("setKeyInterpolation", {"comp": "T_Main", "layer": "CTRL", "path": "position", "indexes": [2], "inTangent": [-50, 0]})
+    k = prop("T_Main", "CTRL", "position")["k"]
+    check(close(k[1]["inTangent"][0], -50) and close(k[1]["inTangent"][1], 0) and close(k[0]["outTangent"][1], -133.33, 0.1),
+          "explicit handle, other key kept %s" % k)
+    r("removeKeyframes", {"comp": "T_Main", "layer": "CTRL", "path": "position"})
+
+
 @test("expressions: set, error, enable, replace, remove, bake")
 def _():
     res = r("setExpression", {"comp": "T_Main", "layer": "CTRL", "path": "rotation", "expression": "time * 10"})
